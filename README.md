@@ -8,6 +8,10 @@ run in a single process with a single `config.json`.
 | **Ping** (`ping`) | colored sphere | Connection quality to a host: packet loss, latency, jitter and outages. Optional LAN peers and speed tests |
 | **Temperatures** (`temps`) | CPU temperature | Reads LibreHardwareMonitor and shows a chart of temperatures and fans, with the manufacturers' maximums |
 
+![The temperatures chart: one chart per temperature with the manufacturers' maximums, fans below](docs/screenshot.png)
+
+![Tray icons: the ping sphere (green, yellow, red) and the CPU temperature (normal, hot, very hot)](docs/icons.png)
+
 It replaces the separate *Ping Tray* and *Temp Tray* apps. The ping plugin talks the same LAN
 protocol as Ping Tray, so both can see each other.
 
