@@ -1,0 +1,12 @@
+[project]
+name = "tray-tools"
+version = "0.1.0"
+description = "Windows tray app with plugins: connection quality (ping) and temperatures (LibreHardwareMonitor)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "pystray>=0.19",
+    "Pillow>=10.1",
+]
