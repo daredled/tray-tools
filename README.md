@@ -143,7 +143,11 @@ there is no reply within 60 s, it's a real outage and they count again.
 ### LAN peers and speed test
 
 With `"lan_enabled": true` on two or more PCs of the same network, each Tray Tools (or Ping Tray) announces
-itself and the right-click menu gets a **LAN peers** submenu listing the others. Each peer has:
+itself and the right-click menu gets a **LAN peers** submenu listing the others:
+
+![The LAN peers submenu: this PC's name, then each peer with its IP and its own submenu](docs/ping-lan-peers.png)
+
+Each peer has:
 
 - **Run speed test**: measures TCP throughput in both directions (↓ from the peer to you, ↑
   from you to the peer, `speedtest_seconds` each) plus the latency, and shows the result as a
