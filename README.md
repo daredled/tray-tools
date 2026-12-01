@@ -5,12 +5,8 @@ run in a single process with a single `config.json`.
 
 | Plugin | Icon | What it does |
 |---|---|---|
-| **Ping** (`ping`) | colored sphere | Connection quality to a host: packet loss, latency, jitter and outages. Optional LAN peers and speed tests |
-| **Temperatures** (`temps`) | CPU temperature | Reads LibreHardwareMonitor and shows a chart of temperatures and fans, with the manufacturers' maximums |
-
-![The temperatures chart: one chart per temperature with the manufacturers' maximums, fans below](docs/screenshot.png)
-
-![Tray icons: the ping sphere (green, yellow, red) and the CPU temperature (normal, hot, very hot)](docs/icons.png)
+| [**Ping**](#ping-plugin) (`ping`) | colored sphere | Connection quality to a host: packet loss, latency, jitter and outages. Optional LAN peers and speed tests |
+| [**Temperatures**](#temperatures-plugin) (`temps`) | CPU temperature | Reads LibreHardwareMonitor and shows a chart of temperatures and fans, with the manufacturers' maximums |
 
 It replaces the separate *Ping Tray* and *Temp Tray* apps. The ping plugin talks the same LAN
 protocol as Ping Tray, so both can see each other.
@@ -51,7 +47,25 @@ their previous (or default) value.
 
 ## Ping plugin
 
-Pings `target` and colors the sphere by the worst of three metrics over a sliding window:
+Monitors the connection to a host (`target`, e.g. `8.8.8.8`) by pinging it every second, and
+shows its quality as a colored sphere in the tray:
+
+![Ping icons: green (good connection), yellow (degraded) and red (bad)](docs/ping-icons.png)
+
+![The ping right-click menu: connection status, loss in 5 min and in the last hour, outages, latency and jitter, LAN peers, then the shared items](docs/ping-menu.png)
+
+- **Icon**: green, yellow or red according to packet loss, latency and jitter over the last
+  5 minutes; gray while there is no data yet.
+- **Tooltip and menu**: the loss in the window and in the last hour, the outages and the
+  latency/jitter.
+- **Left-click**: shows the same stats as a notification.
+- **Notifications** when the color changes.
+- **LAN peers** (optional): finds other PCs running Tray Tools on the network, to run speed tests
+  between them or ping one of them instead of `target`.
+
+### Colors
+
+The sphere takes the worst of the three metrics over a sliding window:
 
 | Color  | Condition                                              |
 |--------|--------------------------------------------------------|
@@ -60,10 +74,10 @@ Pings `target` and colors the sphere by the worst of three metrics over a slidin
 | Red    | some metric is above `yellow_max_*`                    |
 | Gray   | no data yet                                            |
 
-The menu and tooltip show the loss in the window and in the last hour, outages (runs of
-`outage_min_lost` or more consecutive lost pings) and latency/jitter. Left-click shows them as a
-notification. A notification is also sent when the color changes (`notify_on_change`).
-After the PC wakes up, the stats start over and lost pings are ignored until the network is back.
+An outage is a run of `outage_min_lost` or more consecutive lost pings. The color-change
+notification can be turned off with `notify_on_change`. After the PC wakes up, the stats start over and lost pings are ignored until the network is back.
+
+### Settings
 
 | Key                    | Default   | Description                                            |
 |------------------------|-----------|--------------------------------------------------------|
@@ -86,7 +100,7 @@ After the PC wakes up, the stats start over and lost pings are ignored until the
 | `speedtest_seconds`    | `5`       | Duration of each direction of a speed test (max 30)    |
 | `debug_log`            | `false`   | Also log every ping (about 5 MB a day)                 |
 
-#### Why these thresholds
+### Why these thresholds
 
 **Packet loss.** At 1 ping/s with a 5 min window there are ~300 samples, so each lost packet
 is worth ~0.33 %:
@@ -169,6 +183,15 @@ machine).
 
 ## Temperatures plugin
 
+Shows the CPU temperature in the tray and, on click, a chart with the history of every
+temperature and fan of the PC, next to each part's maximum according to its manufacturer:
+
+![Temperature icons: CPU at 57 °C (normal), 86 °C (hot) and 91 °C (very hot)](docs/temps-icons.png)
+
+![The temperatures chart: one chart per temperature with the manufacturers' maximums, fans below](docs/temps-chart.png)
+
+### How it works
+
 Reads LibreHardwareMonitor's web server (*Options → Remote Web Server* in LHM). If LHM doesn't
 answer at startup, the plugin opens it, which asks for UAC once; enable *Options → Run On Windows
 Startup* in LHM to avoid that prompt on every boot.
@@ -187,6 +210,8 @@ The sensors are those of this PC (Ryzen 5 5600X, RTX 3070, ASUS X570 with a Nuvo
 Kingston NV2, WD Blue); for another PC change the `SensorId`s in `TEMPS` and `FANS` in
 `tray_tools/plugins/temps.py`. Fan readings above 4000 RPM are dropped (a tachometer behind a
 splitter reads garbage).
+
+### Settings
 
 | Key | Default | Description |
 |---|---|---|
