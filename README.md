@@ -6,7 +6,7 @@ run in a single process with a single `config.json`.
 | Plugin | Icon | What it does |
 |---|---|---|
 | [**Ping**](#ping-plugin) (`ping`) | colored sphere | Connection quality to a host: packet loss, latency, jitter and outages. Optional LAN peers and speed tests |
-| [**Temperatures**](#temperatures-plugin) (`temps`) | CPU temperature | Reads LibreHardwareMonitor and shows a chart of temperatures and fans, with the manufacturers' maximums |
+| [**Temperatures**](#temperatures-plugin) (`temps`) | CPU temperature | Reads [LibreHardwareMonitor](#requirement-librehardwaremonitor) (required) and shows a chart of temperatures and fans, with the manufacturers' maximums |
 
 It replaces the separate *Ping Tray* and *Temp Tray* apps. The ping plugin talks the same LAN
 protocol as Ping Tray, so both can see each other.
@@ -24,6 +24,9 @@ Requires [uv](https://docs.astral.sh/uv/). From the project folder:
 uv sync
 uv run --gui-script traytools.py   # --gui-script = pythonw, no console window
 ```
+
+The temperatures plugin also needs [LibreHardwareMonitor](#requirement-librehardwaremonitor)
+installed; the ping plugin needs nothing else.
 
 ## Configuration (`config.json`)
 
@@ -194,11 +197,27 @@ temperature and fan of the PC, next to each part's maximum according to its manu
 
 ![The temperatures chart: one chart per temperature with the manufacturers' maximums, fans below](docs/temps-chart.png)
 
-### How it works
+### Requirement: LibreHardwareMonitor
 
-Reads LibreHardwareMonitor's web server (*Options → Remote Web Server* in LHM). If LHM doesn't
-answer at startup, the plugin opens it, which asks for UAC once; enable *Options → Run On Windows
-Startup* in LHM to avoid that prompt on every boot.
+This plugin doesn't read the sensors itself: it gets them from
+[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (LHM), a
+free, open source (MPL 2.0) Windows app that reads the temperature, fan, voltage and load
+sensors of the CPU, GPU, motherboard and drives. Without it the icon stays gray.
+
+1. Install it with `winget install LibreHardwareMonitor.LibreHardwareMonitor`, or download it from
+   its [releases](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases).
+2. Open it as administrator (some sensors can't be read otherwise) and enable
+   *Options → Remote Web Server*. The plugin reads `http://localhost:8085/data.json`
+   (`lhm_url`; 8085 is LHM's default port).
+3. Optional: enable *Options → Run On Windows Startup*, so it is already running when Tray Tools
+   starts.
+
+If LHM doesn't answer at startup, the plugin opens it (`start_lhm`), which asks for UAC once;
+step 3 avoids that prompt on every boot. It looks for `LibreHardwareMonitor.exe` in the winget
+install folder and in Program Files; set `lhm_path` if it's somewhere else. The menu's
+**Open LibreHardwareMonitor** item opens its window.
+
+### How it works
 
 - **Icon**: the CPU Tctl. Its color is the worst of the CPU and the GPU hotspot: green normal ·
   yellow CPU ≥ 85 °C or hotspot ≥ 90 °C · red CPU ≥ 90 °C (AMD's maximum) or hotspot ≥ 100 °C ·
