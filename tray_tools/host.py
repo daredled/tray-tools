@@ -88,6 +88,7 @@ class TrayHost:
             i18n.register(cls.STRINGS)
         self.plugins: list[Plugin] = [cls(self) for cls in PLUGINS]
         self.raw: dict = {}  # config.json as read
+        self._config_lock = threading.Lock()  # writes to config.json
         self.config_error: Exception | None = None
         self.enabled: dict[str, bool] = {}
         self.running: set[str] = set()
@@ -130,10 +131,15 @@ class TrayHost:
                 log.error("%s", i18n.error_text(plugin.config_error))
 
     def _save_enabled(self, plugin_id: str, value: bool) -> bool:
+        return self.save_setting(plugin_id, "enabled", value)
+
+    def save_setting(self, plugin_id: str, key: str, value) -> bool:
+        """Writes one key of a plugin's section in config.json, keeping the rest of the file."""
         try:
-            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            raw.setdefault("plugins", {}).setdefault(plugin_id, {})["enabled"] = value
-            CONFIG_PATH.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            with self._config_lock:
+                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                raw.setdefault("plugins", {}).setdefault(plugin_id, {})[key] = value
+                CONFIG_PATH.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             return True
         except (OSError, ValueError, AttributeError) as e:
             log.error("Couldn't save config.json: %s", e)

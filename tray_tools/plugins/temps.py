@@ -47,8 +47,9 @@ DEFAULTS = {
     "lhm_path": "",  # empty = look for it (winget install or Program Files)
     "data_dir": "",  # empty = %TEMP%\TrayTools\temps
     "gpu": "",  # LHM HardwareId of the graphics card (/gpu-amd/1); empty = the dedicated one
-    # Detected sensors, by LHM SensorId: "label", {"label": ..., "max_rpm": ...}, or null to hide
-    # one. Any other Temperature or Fan SensorId can be added. See detect().
+    # Detected sensors, by LHM SensorId: "label", {"label": ..., "max_rpm": ...}, "" = automatic
+    # (as if it weren't listed), or null to hide one. Any other Temperature or Fan SensorId can be
+    # added. See detect(). Empty = filled with what's found on the first reading (suggest_sensors).
     "sensors": {},
     # Manufacturer's maximum for each temperature (red dotted line); null = no line. Key: cpu,
     # gpu, gpu_hot or a SensorId. "hardware": only if the part's name in LHM contains it.
@@ -207,6 +208,7 @@ STRINGS = {
         "temps_cfg_limits": "temperatures: invalid limits: {errors}",
         "temps_cfg_unknown": "unknown series",
         "temps_cfg_sensors": "temperatures: invalid sensors: {errors}",
+        "temps_sensors_written": "Found {n} sensors. Name them in config.json, under \"sensors\".",
         "series_gpu": "GPU core",
     },
     "es": {
@@ -237,6 +239,7 @@ STRINGS = {
         "temps_cfg_limits": "temperaturas: límites inválidos: {errors}",
         "temps_cfg_unknown": "serie desconocida",
         "temps_cfg_sensors": "temperaturas: sensores inválidos: {errors}",
+        "temps_sensors_written": "Encontré {n} sensores. Ponles nombre en config.json, en \"sensors\".",
         "series_gpu": "GPU núcleo",
     },
 }
@@ -270,6 +273,8 @@ def parse_sensors(raw) -> tuple[dict[str, dict], list[str]]:
         return fans, ([] if raw is None else [f"sensors: {raw!r}"])
     for key, value in raw.items():
         try:
+            if value == "":  # automatic
+                continue
             if value is None:
                 fans[key] = {"label": "", "max_rpm": FAN_MAX_RPM, "hidden": True}
             elif isinstance(value, str):
@@ -381,6 +386,27 @@ def detect(sensors: dict[str, Sensor], cfg: dict[str, dict]) -> dict[str, Sensor
         elif x.type == "Temperature" and x.hardware_id.startswith(DISKS) and x.hardware_id not in disks:
             disks.add(x.hardware_id)
             out[sid] = x
+    return out
+
+
+def suggest_sensors(sensors: dict[str, Sensor]) -> dict[str, str | None]:
+    """What the first run writes to "sensors", for the user to name: what detect() finds with the
+    best name known (the disk's model, LHM's name), plus what it can't decide on:
+
+    - a generic board temperature (Temperature #3): null, hidden until it gets a label
+    - a board fan reading 0: "" (automatic: it shows if it spins); one that spins, its name
+    """
+    out, disks = {}, set()
+    for sid in sorted(sensors, key=lambda k: (sensors[k].type != "Temperature", group(k), natural(k))):
+        x = sensors[sid]
+        if x.hardware_id.startswith("/lpc/"):
+            if x.type == "Fan":
+                out[sid] = x.name if x.value else ""
+            elif x.type == "Temperature":
+                out[sid] = None if GENERIC_NAME.match(x.name) else x.name
+        elif x.type == "Temperature" and x.hardware_id.startswith(DISKS) and x.hardware_id not in disks:
+            disks.add(x.hardware_id)
+            out[sid] = x.hardware
     return out
 
 
@@ -670,6 +696,7 @@ class TempsPlugin(Plugin):
         self.fans = FanFilter()
         self.hardware: dict[str, str] = {}  # series key -> part name in LHM, for the limits
         self.sensors: dict[str, Sensor] = {}  # detected key -> its last Sensor, for the labels
+        self._suggested = False  # "sensors" already filled in this run
 
     def parse_config(self, raw):
         cfg, errors = dict(raw), []
@@ -734,6 +761,8 @@ class TempsPlugin(Plugin):
             self.chart.hide()
 
     def apply_config(self, old):
+        if not self.cfg["sensors"]:
+            self._suggested = False  # emptied: fill it again on the next reading
         if any(self.cfg[key] != old.get(key) for key in RESTART_KEYS):
             self.stop()
             self.start()
@@ -803,6 +832,11 @@ class TempsPlugin(Plugin):
         if self.error is not None:
             self.log.info("LHM answers again")
         self.error, self.last_ok = None, now
+        if not self.cfg["sensors"] and not self._suggested:
+            self._suggested = True
+            suggested = suggest_sensors(data)
+            if suggested:
+                self.host.ui(lambda: self._write_sensors(suggested))
         found = resolve(data, self.cfg["gpu"] or None)
         max_valid = {s.key: s.max_valid for s in FIXED_SERIES}
         for sid, sensor in detect(data, self.cfg["sensors"]).items():
@@ -906,6 +940,14 @@ class TempsPlugin(Plugin):
         if self.chart is None:
             self.chart = ChartWindow(self, self.host.root)
         self.chart.show()
+
+    def _write_sensors(self, suggested: dict):
+        """First run: writes the sensors found to config.json, for the user to name them."""
+        if self.cfg["sensors"] or not self.host.save_setting(self.id, "sensors", suggested):
+            return
+        self.cfg["sensors"], _ = parse_sensors(suggested)
+        self.log.info("Wrote %d sensors to config.json", len(suggested))
+        self.notify(t("temps_sensors_written", n=len(suggested)))
 
     def _open_lhm(self):
         if lhm_running():

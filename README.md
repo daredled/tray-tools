@@ -246,8 +246,14 @@ Nothing is tied to a particular PC; the sensors are found in what LHM reports:
 
 LHM rarely knows which board header a fan or temperature is (`Fan #2`): `sensors` names them,
 by `SensorId` (open `http://localhost:8085/data.json`: each sensor has its `Text` and `SensorId`). Each value is a
-label, `{"label": "CHA_FAN3", "max_rpm": 4000}` or `null` to hide it; any other `Temperature` or
-`Fan` sensor can be added the same way. This PC's:
+label, `{"label": "CHA_FAN3", "max_rpm": 4000}`, `""` for automatic (as if it weren't listed) or
+`null` to hide it; any other `Temperature` or `Fan` sensor can be added the same way.
+
+**First run.** While `sensors` is empty, the first reading fills it in `config.json` with what
+was found and the best name known, and a notification says so: each disk's model, the board
+temperatures LHM names, its generic ones as `null` (give them a label to show them), the fans
+that spin with LHM's name and those at 0 as `""`. Rename them and use **Reload settings**; to
+start over, empty it (`"sensors": {}`). This PC's, once named:
 
 ```json
 "sensors": {
@@ -279,7 +285,7 @@ reads garbage or drops to 0 for a moment.
 | `lhm_path` | `""` | `LibreHardwareMonitor.exe`; empty = look in the winget install and Program Files |
 | `data_dir` | `""` | Where the history goes; empty = `%TEMP%\TrayTools\temps` |
 | `gpu` | `""` | LHM `HardwareId` of the graphics card (e.g. `/gpu-amd/1`); empty = the dedicated one |
-| `sensors` | `{}` | Labels of detected sensors, by `SensorId` (see [Sensors](#sensors)) |
+| `sensors` | `{}` | Labels of detected sensors, by `SensorId`; filled on the first run (see [Sensors](#sensors)) |
 | `limits` | see below | Manufacturer's maximum per temperature |
 
 `limits` maps each temperature (`cpu`, `gpu`, `gpu_hot` or a detected one's `SensorId`) to
