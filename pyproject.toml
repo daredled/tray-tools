@@ -1,6 +1,6 @@
 [project]
 name = "tray-tools"
-version = "0.1.0"
+version = "0.2.0"
 description = "Windows tray app with plugins: connection quality (ping) and temperatures (LibreHardwareMonitor)."
 readme = "README.md"
 license = "MIT"
