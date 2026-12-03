@@ -301,9 +301,11 @@ class FanFilter:
         if value == 0:
             if self._zero_since[i] is None:
                 self._zero_since[i] = t_
-            if not recent or t_ - self._zero_since[i] >= FAN_ZERO_HOLD_S:
+            if t_ - self._zero_since[i] >= FAN_ZERO_HOLD_S:
                 recent.clear()
                 return 0.0
+            if not recent:  # just started: a stop or a glitch, can't tell yet
+                return None
             return statistics.median(recent)  # probably a glitch: keep the last speed
         self._zero_since[i] = None
         recent.append(value)
