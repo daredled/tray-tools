@@ -20,6 +20,7 @@ import glob
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,14 @@ FANS = (
 )
 ALL_SERIES = TEMPS + FANS
 INDEX = {s.key: i for i, s in enumerate(ALL_SERIES)}
+FAN_INDEXES = tuple(INDEX[s.key] for s in FANS)
+
+# Tachometer glitches. CHA_FAN3 reads 0 for one or two readings (~16 % of them, at any speed)
+# and now and then ~200 or double RPM while the fan keeps spinning. A 0 only counts once it
+# lasts FAN_ZERO_HOLD_S (the GPU fan really stops at idle); the rest is the median of the
+# last FAN_MEDIAN readings.
+FAN_ZERO_HOLD_S = 15
+FAN_MEDIAN = 5
 
 # (green below, yellow below); red from the second value up
 LEVELS = {"cpu": (85, 90), "gpu_hot": (90, 100)}
@@ -270,6 +279,37 @@ def launch_lhm(cfg: dict) -> str | None:
 # --- History ----------------------------------------------------------------
 
 
+class FanFilter:
+    """Smooths the fan readings of a row (see FAN_ZERO_HOLD_S). Not thread-safe."""
+
+    def __init__(self):
+        self._recent = {i: deque(maxlen=FAN_MEDIAN) for i in FAN_INDEXES}
+        self._zero_since: dict[int, float | None] = {i: None for i in FAN_INDEXES}
+
+    def __call__(self, t_: float, row: tuple) -> tuple:
+        out = list(row)
+        for i in FAN_INDEXES:
+            out[i] = self._one(i, t_, row[i])
+        return tuple(out)
+
+    def _one(self, i: int, t_: float, value: float | None) -> float | None:
+        recent = self._recent[i]
+        if value is None:  # no reading: start over
+            recent.clear()
+            self._zero_since[i] = None
+            return None
+        if value == 0:
+            if self._zero_since[i] is None:
+                self._zero_since[i] = t_
+            if not recent or t_ - self._zero_since[i] >= FAN_ZERO_HOLD_S:
+                recent.clear()
+                return 0.0
+            return statistics.median(recent)  # probably a glitch: keep the last speed
+        self._zero_since[i] = None
+        recent.append(value)
+        return statistics.median(recent)
+
+
 class Store:
     """Readings in memory: (time, values in ALL_SERIES order). None = no reading."""
 
@@ -346,7 +386,8 @@ class DiskLog:
                         continue
                     out.append((t_, tuple(row)))
         out.sort(key=lambda item: item[0])
-        return out
+        fans = FanFilter()  # older files have the glitches unfiltered
+        return [(t_, fans(t_, row)) for t_, row in out]
 
     def _open(self, day: str):
         self._close()
@@ -462,6 +503,7 @@ class TempsPlugin(Plugin):
         self.stop_event = threading.Event()
         self.chart = None  # ChartWindow, created on the Tk thread the first time it's opened
         self._icon_key = None
+        self.fans = FanFilter()
 
     def parse_config(self, raw):
         cfg, errors = dict(raw), []
@@ -501,6 +543,7 @@ class TempsPlugin(Plugin):
         cfg = self.cfg
         self._icon_key = None
         self.store = Store(int(cfg["history_hours"] * 3600 / cfg["interval_seconds"]))
+        self.fans = FanFilter()
         folder = Path(cfg["data_dir"] or os.path.join(tempfile.gettempdir(), "TrayTools", "temps"))
         try:
             self.disk = DiskLog(folder, cfg["history_hours"] * 3600)
@@ -573,7 +616,8 @@ class TempsPlugin(Plugin):
                 self.log.warning("LHM doesn't answer: %s", e)
             running = lhm_running()
             self.error = "temps_lhm_no_web" if running else "temps_lhm_closed"
-            self._record(now, (None,) * len(ALL_SERIES))
+            row = self.fans(now, (None,) * len(ALL_SERIES))  # resets the filter
+            self._record(now, row)
             if not running and self.cfg["start_lhm"] and not self.lhm_launched and sys.platform == "win32":
                 self.lhm_launched = True
                 err = launch_lhm(self.cfg)
@@ -590,7 +634,7 @@ class TempsPlugin(Plugin):
         for s in ALL_SERIES:
             v = data.get(s.sensor)
             row.append(v if v is not None and 0 <= v <= s.max_valid else None)
-        row = tuple(row)
+        row = self.fans(now, tuple(row))
         self._record(now, row)
         self._update_icon(row)
 
