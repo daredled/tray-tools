@@ -45,19 +45,30 @@ DEFAULTS = {
     "start_lhm": True,  # open LHM if it doesn't answer at startup
     "lhm_path": "",  # empty = look for it (winget install or Program Files)
     "data_dir": "",  # empty = %TEMP%\TrayTools\temps
+    "gpu": "",  # LHM HardwareId of the graphics card (/gpu-amd/1); empty = the dedicated one
     # Manufacturer's maximum for each temperature (red dotted line); null = no line.
+    # "hardware": the line only shows if the part's name in LHM contains it.
     # Ryzen 5 5600X: Tjmax 90 °C (AMD; its Tctl has no offset). RTX 3070: 93 °C (NVIDIA, core).
     # Kingston NV2: 0-70 °C. WD Blue WD40EZRZ: 0-60 °C. NVIDIA publishes no maximum for the
     # hotspot, nor ASUS/AMD for the board or the X570 chipset.
     "limits": {
-        "cpu": {"max": 90, "source": "AMD"},
-        "gpu": {"max": 93, "source": "NVIDIA"},
+        "cpu": {"max": 90, "source": "AMD", "hardware": "5600X"},
+        "gpu": {"max": 93, "source": "NVIDIA", "hardware": "RTX 3070"},
         "gpu_hot": None,
         "mb": None,
         "pch": None,
-        "nvme": {"max": 70, "source": "Kingston"},
-        "hdd": {"max": 60, "source": "WD"},
+        "nvme": {"max": 70, "source": "Kingston", "hardware": "SNV2S"},
+        "hdd": {"max": 60, "source": "WD", "hardware": "WD40EZRZ"},
     },
+}
+
+# Defaults of older versions, without "hardware": a config.json that still has them gets the new
+# ones, or another PC would draw this PC's maximums
+OLD_DEFAULT_LIMITS = {
+    "cpu": {"max": 90, "source": "AMD"},
+    "gpu": {"max": 93, "source": "NVIDIA"},
+    "nvme": {"max": 70, "source": "Kingston"},
+    "hdd": {"max": 60, "source": "WD"},
 }
 
 # Settings that need the history reloaded when they change
@@ -72,6 +83,7 @@ class Series:
     color: str
     max_valid: float  # readings above this are dropped (tachometers behind a splitter read garbage)
     raw_label: str = ""
+    gpu_sensor: tuple[str, str] = ()  # (LHM type, name prefix): found in the GPU instead of `sensor`
 
     @property
     def label(self) -> str:
@@ -85,8 +97,8 @@ VIOLET = "#9887ef"
 
 TEMPS = (
     Series("cpu", "", "/amdcpu/0/temperature/2", BLUE, 125, "CPU (Tctl)"),
-    Series("gpu", "series_gpu", "/gpu-nvidia/0/temperature/0", ORANGE, 125),
-    Series("gpu_hot", "", "/gpu-nvidia/0/temperature/2", AQUA, 125, "GPU hotspot"),
+    Series("gpu", "series_gpu", "", ORANGE, 125, gpu_sensor=("Temperature", "GPU Core")),
+    Series("gpu_hot", "", "", AQUA, 125, "GPU hotspot", gpu_sensor=("Temperature", "GPU Hot Spot")),
     Series("mb", "series_board", "/lpc/nct6798d/0/temperature/1", YELLOW, 125),
     Series("pch", "", "/lpc/nct6798d/0/temperature/4", MAGENTA, 125, "Chipset"),
     Series("nvme", "", "/nvme/1/temperature/0", GREEN, 125, "NVMe"),
@@ -99,7 +111,7 @@ FANS = (
     Series("cha2", "", "/lpc/nct6798d/0/fan/2", AQUA, 4000, "CHA_FAN2"),
     Series("cha3", "", "/lpc/nct6798d/0/fan/3", YELLOW, 4000, "CHA_FAN3"),
     Series("pch_fan", "", "/lpc/nct6798d/0/fan/4", MAGENTA, 6000, "Chipset"),
-    Series("gpu_fan", "", "/gpu-nvidia/0/fan/1", GREEN, 5000, "GPU"),
+    Series("gpu_fan", "", "", GREEN, 5000, "GPU", gpu_sensor=("Fan", "GPU Fan")),
 )
 ALL_SERIES = TEMPS + FANS
 INDEX = {s.key: i for i, s in enumerate(ALL_SERIES)}
@@ -195,9 +207,9 @@ def parse_limits(raw) -> tuple[dict[str, dict], list[str]]:
                 raise ValueError(t("temps_cfg_unknown"))
             if isinstance(value, dict):
                 limits[key] = {"max": float(value["max"]), "source": str(value.get("source") or ""),
-                               "label": str(value.get("label") or "")}
+                               "label": str(value.get("label") or ""), "hardware": str(value.get("hardware") or "")}
             else:
-                limits[key] = {"max": float(value), "source": "", "label": ""}
+                limits[key] = {"max": float(value), "source": "", "label": "", "hardware": ""}
         except (TypeError, ValueError, KeyError) as e:
             errors.append(f"limits.{key}: {e}")
     return limits, errors
@@ -222,16 +234,59 @@ def parse_value(text) -> float | None:
     return float(m.group().replace(",", ".")) if m else None
 
 
-def fetch(url: str) -> dict[str, float | None]:
-    """{SensorId: value} from LHM's web server."""
+@dataclass(frozen=True)
+class Sensor:
+    id: str
+    name: str
+    type: str  # Temperature, Fan, ...
+    hardware_id: str  # /gpu-amd/0
+    hardware: str  # AMD Radeon RX 9060 XT
+    value: float | None
+
+
+def fetch(url: str) -> dict[str, Sensor]:
+    """{SensorId: Sensor} from LHM's web server."""
     with urllib.request.urlopen(url, timeout=3) as resp:
-        stack, out = [json.load(resp)], {}
+        stack, out = [(json.load(resp), "", "")], {}
     while stack:
-        node = stack.pop()
+        node, hw_id, hw = stack.pop()
+        if node.get("HardwareId"):
+            hw_id, hw = node["HardwareId"], node.get("Text", "")
         if node.get("SensorId"):
-            out[node["SensorId"]] = parse_value(node.get("Value"))
-        stack.extend(node.get("Children", []))
+            out[node["SensorId"]] = Sensor(node["SensorId"], node.get("Text", ""), node.get("Type", ""),
+                                           hw_id, hw, parse_value(node.get("Value")))
+        stack.extend((child, hw_id, hw) for child in node.get("Children", []))
     return out
+
+
+def find_gpu(sensors: dict[str, Sensor]) -> str | None:
+    """HardwareId of the graphics card: a dedicated one (it has a fan) before an integrated one."""
+    gpus = {s.hardware_id for s in sensors.values() if s.hardware_id.startswith("/gpu")}
+    with_fan = {s.hardware_id for s in sensors.values() if s.hardware_id in gpus and s.type == "Fan"}
+    return min(gpus, key=lambda g: (g not in with_fan, "intel" in g, g), default=None)
+
+
+def resolve(sensors: dict[str, Sensor], gpu: str | None = None) -> dict[str, Sensor]:
+    """{series key: Sensor} for the series this PC has. gpu: HardwareId, None = find_gpu."""
+    gpu = gpu or find_gpu(sensors)
+    out = {}
+    for s in ALL_SERIES:
+        if s.gpu_sensor:
+            kind, name = s.gpu_sensor
+            found = sorted((x for x in sensors.values() if x.hardware_id == gpu and x.type == kind
+                            and x.name.startswith(name)), key=lambda x: x.id)
+            if found:
+                out[s.key] = found[0]  # GPU Fan 1 of several
+        elif s.sensor in sensors:
+            out[s.key] = sensors[s.sensor]
+    return out
+
+
+def limit_applies(limit: dict | None, hardware: str | None) -> bool:
+    """A limit with "hardware" only applies to a part whose name contains it."""
+    if not limit:
+        return False
+    return not limit["hardware"] or (hardware is not None and limit["hardware"].lower() in hardware.lower())
 
 
 def find_lhm(cfg: dict) -> str | None:
@@ -506,6 +561,7 @@ class TempsPlugin(Plugin):
         self.chart = None  # ChartWindow, created on the Tk thread the first time it's opened
         self._icon_key = None
         self.fans = FanFilter()
+        self.hardware: dict[str, str] = {}  # series key -> part name in LHM, for the limits
 
     def parse_config(self, raw):
         cfg, errors = dict(raw), []
@@ -518,9 +574,13 @@ class TempsPlugin(Plugin):
         cfg["start_lhm"] = bool(cfg["start_lhm"])
         cfg["lhm_path"] = str(cfg["lhm_path"] or "")
         cfg["data_dir"] = str(cfg["data_dir"] or "")
+        cfg["gpu"] = str(cfg["gpu"] or "")
         # Missing keys keep their default line; listed ones replace it
         raw_limits = raw.get("limits")
         merged = {**DEFAULTS["limits"], **(raw_limits if isinstance(raw_limits, dict) else {})}
+        for key, old in OLD_DEFAULT_LIMITS.items():
+            if merged.get(key) == old:
+                merged[key] = DEFAULTS["limits"][key]
         cfg["limits"], limit_errors = parse_limits(merged)
         if limit_errors:
             errors.append(t("temps_cfg_limits", errors="; ".join(limit_errors)))
@@ -632,9 +692,11 @@ class TempsPlugin(Plugin):
         if self.error is not None:
             self.log.info("LHM answers again")
         self.error, self.last_ok = None, now
+        found = resolve(data, self.cfg["gpu"] or None)
+        self.hardware = {key: sensor.hardware for key, sensor in found.items()}
         row = []
         for s in ALL_SERIES:
-            v = data.get(s.sensor)
+            v = found[s.key].value if s.key in found else None
             row.append(v if v is not None and 0 <= v <= s.max_valid else None)
         row = self.fans(now, tuple(row))
         self._record(now, row)

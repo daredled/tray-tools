@@ -229,9 +229,11 @@ install folder and in Program Files; set `lhm_path` if it's somewhere else. The 
 - **Red dotted lines** are the manufacturers' maximums (`limits`). Each chart's scale always
   includes its line, to show the headroom left.
 
-The sensors are those of this PC (Ryzen 5 5600X, RTX 3070, ASUS X570 with a Nuvoton NCT6798D,
-Kingston NV2, WD Blue); for another PC change the `SensorId`s in `TEMPS` and `FANS` in
-`tray_tools/plugins/temps.py`. Fan readings above 4000 RPM are dropped (a tachometer behind a
+The graphics card is found by its sensor names (GPU Core, GPU Hot Spot, GPU Fan), so any
+NVIDIA, AMD or Intel card works; with two (e.g. a Ryzen's integrated graphics and a Radeon) it
+takes the one with a fan, or the one in `gpu`. The other sensors are those of this PC (Ryzen 5
+5600X, ASUS X570 with a Nuvoton NCT6798D, Kingston NV2, WD Blue); for another PC change the
+`SensorId`s in `TEMPS` and `FANS` in `tray_tools/plugins/temps.py`. Fan readings above 4000 RPM are dropped (a tachometer behind a
 splitter reads garbage).
 
 ### Settings
@@ -244,11 +246,14 @@ splitter reads garbage).
 | `start_lhm` | `true` | Open LHM if it doesn't answer at startup |
 | `lhm_path` | `""` | `LibreHardwareMonitor.exe`; empty = look in the winget install and Program Files |
 | `data_dir` | `""` | Where the history goes; empty = `%TEMP%\TrayTools\temps` |
+| `gpu` | `""` | LHM `HardwareId` of the graphics card (e.g. `/gpu-amd/1`); empty = the dedicated one |
 | `limits` | see below | Manufacturer's maximum per temperature |
 
 `limits` maps each temperature (`cpu`, `gpu`, `gpu_hot`, `mb`, `pch`, `nvme`, `hdd`) to
 `{"max": 90, "source": "AMD"}` (shown as "AMD max 90 °C"), `{"max": 90, "label": "my text"}`,
-a plain number, or `null` for no line. Keys you leave out keep their default.
+a plain number, or `null` for no line. Keys you leave out keep their default. With
+`"hardware": "RTX 3070"` the line only shows when the part's name in LHM contains that text: the
+defaults below carry it, so on another PC they don't draw this PC's maximums.
 
 | Part | Maximum | Source |
 |---|---|---|

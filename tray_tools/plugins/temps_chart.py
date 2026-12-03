@@ -12,7 +12,7 @@ from datetime import datetime
 from PIL import ImageTk
 
 from ..i18n import t
-from .temps import FANS, INDEX, TEMPS, Series, fmt, limit_text, make_icon
+from .temps import FANS, INDEX, TEMPS, Series, fmt, limit_applies, limit_text, make_icon
 
 # Dark theme
 SURFACE = "#191919"
@@ -198,7 +198,7 @@ class ChartWindow:
         else:
             lo, hi = 30, 90
         limit_cfg = self.app.cfg["limits"].get(s.key)
-        limit = limit_cfg["max"] if limit_cfg else None
+        limit = limit_cfg["max"] if limit_applies(limit_cfg, self.app.hardware.get(s.key)) else None
         if limit is not None:  # always show the manufacturer's maximum, to see how much headroom is left
             hi = max(hi, math.ceil((limit + 7) / 5) * 5)
         plot = {"x0": left + px(52), "x1": right - px(20), "y0": top + px(34),
