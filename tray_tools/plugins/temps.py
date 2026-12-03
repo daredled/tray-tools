@@ -3,7 +3,8 @@
 Reads the sensors from LibreHardwareMonitor's web server (http://localhost:8085/data.json by
 default). If LHM doesn't answer at startup, it tries to open it (asks for UAC).
 
-The icon shows the CPU Tctl; its color is the worst state of the CPU and the GPU hotspot:
+Sensors are found by name (CPU, GPU) or detected (disks, board, fans); "sensors" in the
+settings labels or hides them. The icon shows the CPU temperature; its color is the worst state of the CPU and the GPU hotspot:
 
     green   normal
     yellow  hot       (CPU >= 85 °C or hotspot >= 90 °C)
@@ -46,8 +47,11 @@ DEFAULTS = {
     "lhm_path": "",  # empty = look for it (winget install or Program Files)
     "data_dir": "",  # empty = %TEMP%\TrayTools\temps
     "gpu": "",  # LHM HardwareId of the graphics card (/gpu-amd/1); empty = the dedicated one
-    # Manufacturer's maximum for each temperature (red dotted line); null = no line.
-    # "hardware": the line only shows if the part's name in LHM contains it.
+    # Detected sensors, by LHM SensorId: "label", {"label": ..., "max_rpm": ...}, or null to hide
+    # one. Any other Temperature or Fan SensorId can be added. See detect().
+    "sensors": {},
+    # Manufacturer's maximum for each temperature (red dotted line); null = no line. Key: cpu,
+    # gpu, gpu_hot or a SensorId. "hardware": only if the part's name in LHM contains it.
     # Ryzen 5 5600X: Tjmax 90 °C (AMD; its Tctl has no offset). RTX 3070: 93 °C (NVIDIA, core).
     # Kingston NV2: 0-70 °C. WD Blue WD40EZRZ: 0-60 °C. NVIDIA publishes no maximum for the
     # hotspot, nor ASUS/AMD for the board or the X570 chipset.
@@ -55,20 +59,19 @@ DEFAULTS = {
         "cpu": {"max": 90, "source": "AMD", "hardware": "5600X"},
         "gpu": {"max": 93, "source": "NVIDIA", "hardware": "RTX 3070"},
         "gpu_hot": None,
-        "mb": None,
-        "pch": None,
-        "nvme": {"max": 70, "source": "Kingston", "hardware": "SNV2S"},
-        "hdd": {"max": 60, "source": "WD", "hardware": "WD40EZRZ"},
+        "/nvme/1/temperature/0": {"max": 70, "source": "Kingston", "hardware": "SNV2S"},
+        "/hdd/0/temperature/0": {"max": 60, "source": "WD", "hardware": "WD40EZRZ"},
     },
 }
 
 # Defaults of older versions, without "hardware": a config.json that still has them gets the new
 # ones, or another PC would draw this PC's maximums
+# (keys already translated with LEGACY_KEYS)
 OLD_DEFAULT_LIMITS = {
     "cpu": {"max": 90, "source": "AMD"},
     "gpu": {"max": 93, "source": "NVIDIA"},
-    "nvme": {"max": 70, "source": "Kingston"},
-    "hdd": {"max": 60, "source": "WD"},
+    "/nvme/1/temperature/0": {"max": 70, "source": "Kingston"},
+    "/hdd/0/temperature/0": {"max": 60, "source": "WD"},
 }
 
 # Settings that need the history reloaded when they change
@@ -83,7 +86,8 @@ class Series:
     color: str
     max_valid: float  # readings above this are dropped (tachometers behind a splitter read garbage)
     raw_label: str = ""
-    gpu_sensor: tuple[str, str] = ()  # (LHM type, name prefix): found in the GPU instead of `sensor`
+    # (part, LHM type, names): found by name in the CPU or the GPU; the first name that exists
+    find: tuple = ()
 
     @property
     def label(self) -> str:
@@ -95,27 +99,73 @@ class Series:
 BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN = "#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23"
 VIOLET = "#9887ef"
 
+# AMD's Tctl (what its limits refer to), then Intel's package
+CPU_NAMES = ("Core (Tctl/Tdie)", "Core (Tctl)", "CPU Package", "Core (Tdie)", "Core Max", "Core Average")
+
+# Found by name; the icon and the tooltip use them
 TEMPS = (
-    Series("cpu", "", "/amdcpu/0/temperature/2", BLUE, 125, "CPU (Tctl)"),
-    Series("gpu", "series_gpu", "", ORANGE, 125, gpu_sensor=("Temperature", "GPU Core")),
-    Series("gpu_hot", "", "", AQUA, 125, "GPU hotspot", gpu_sensor=("Temperature", "GPU Hot Spot")),
-    Series("mb", "series_board", "/lpc/nct6798d/0/temperature/1", YELLOW, 125),
-    Series("pch", "", "/lpc/nct6798d/0/temperature/4", MAGENTA, 125, "Chipset"),
-    Series("nvme", "", "/nvme/1/temperature/0", GREEN, 125, "NVMe"),
-    Series("hdd", "series_hdd", "/hdd/0/temperature/0", VIOLET, 125),
+    Series("cpu", "", "", BLUE, 125, "CPU", find=("cpu", "Temperature", CPU_NAMES)),
+    Series("gpu", "series_gpu", "", ORANGE, 125, find=("gpu", "Temperature", ("GPU Core",))),
+    Series("gpu_hot", "", "", AQUA, 125, "GPU hotspot", find=("gpu", "Temperature", ("GPU Hot Spot",))),
 )
-# Fan headers as named on the ASUS X570 board (verified moving one control at a time)
-FANS = (
-    Series("cpu_fan", "", "/lpc/nct6798d/0/fan/1", BLUE, 4000, "CPU_FAN"),
-    Series("cha1", "", "/lpc/nct6798d/0/fan/0", ORANGE, 4000, "CHA_FAN1"),
-    Series("cha2", "", "/lpc/nct6798d/0/fan/2", AQUA, 4000, "CHA_FAN2"),
-    Series("cha3", "", "/lpc/nct6798d/0/fan/3", YELLOW, 4000, "CHA_FAN3"),
-    Series("pch_fan", "", "/lpc/nct6798d/0/fan/4", MAGENTA, 6000, "Chipset"),
-    Series("gpu_fan", "", "", GREEN, 5000, "GPU", gpu_sensor=("Fan", "GPU Fan")),
-)
-ALL_SERIES = TEMPS + FANS
-INDEX = {s.key: i for i, s in enumerate(ALL_SERIES)}
-FAN_INDEXES = tuple(INDEX[s.key] for s in FANS)
+GPU_FAN = Series("gpu_fan", "", "", GREEN, 5000, "GPU", find=("gpu", "Fan", ("GPU Fan",)))
+FIXED_SERIES = TEMPS + (GPU_FAN,)
+
+# Detected: disks, the board's chip (/lpc/...) and its fans. Key = SensorId.
+DISKS = ("/nvme/", "/hdd/", "/ssd/", "/storage/")
+GENERIC_NAME = re.compile(r"^(Temperature|Fan) #\d+$")  # LHM doesn't know what it measures
+TEMP_MAX = 125
+FAN_MAX_RPM = 6000  # board fans: readings above this are dropped, unless "max_rpm" says otherwise
+# Colors after the fixed series; the chipset is magenta in both panels, the CPU fan blue
+TEMP_COLORS = (YELLOW, GREEN, VIOLET, "#7f8c8d", "#c0a062", "#5fb3d9")
+FAN_COLORS = (ORANGE, AQUA, YELLOW, VIOLET, "#7f8c8d", "#c0a062")
+
+# Columns of a row: the fixed series, then each board fan (key = its SensorId) as it's found in
+# the history or in LHM. They only grow, so a row made earlier is shorter: see value().
+COLUMNS: list[str] = [s.key for s in FIXED_SERIES]
+INDEX: dict[str, int] = {key: i for i, key in enumerate(COLUMNS)}
+_columns_lock = threading.Lock()
+
+# Keys of the history and the limits from before sensors were detected (this PC's sensors)
+LEGACY_KEYS = {
+    "mb": "/lpc/nct6798d/0/temperature/1",
+    "pch": "/lpc/nct6798d/0/temperature/4",
+    "nvme": "/nvme/1/temperature/0",
+    "hdd": "/hdd/0/temperature/0",
+    "cpu_fan": "/lpc/nct6798d/0/fan/1",
+    "cha1": "/lpc/nct6798d/0/fan/0",
+    "cha2": "/lpc/nct6798d/0/fan/2",
+    "cha3": "/lpc/nct6798d/0/fan/3",
+    "pch_fan": "/lpc/nct6798d/0/fan/4",
+}
+
+
+def column(key: str) -> int:
+    """The column of a key, added at the end if it's new."""
+    with _columns_lock:
+        if key not in INDEX:
+            INDEX[key] = len(COLUMNS)
+            COLUMNS.append(key)
+        return INDEX[key]
+
+
+def value(row: tuple, key: str) -> float | None:
+    i = INDEX.get(key)
+    return row[i] if i is not None and i < len(row) else None
+
+
+def is_fan(key: str) -> bool:
+    return key == GPU_FAN.key or "/fan/" in key
+
+
+def group(key: str) -> int:
+    """Chart order of detected temperatures: board, NVMe, other disks, the rest."""
+    return 0 if key.startswith("/lpc/") else 1 if key.startswith("/nvme/") else 2 if key.startswith(DISKS) else 3
+
+
+def natural(key: str) -> list:
+    """Sort key: /fan/2 before /fan/10."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", key)]
 
 # Tachometer glitches. CHA_FAN3 reads 0 for one or two readings (~16 % of them, at any speed)
 # and now and then ~200 or double RPM while the fan keeps spinning. A 0 only counts once it
@@ -145,7 +195,7 @@ STRINGS = {
         "temps_lhm_not_found": "LibreHardwareMonitor.exe not found (set lhm_path in config.json)",
         "temps_lhm_failed": "Couldn't open LHM (code {code})",
         "temps_status": "CPU {cpu} · GPU {gpu} · {state}",
-        "temps_tooltip": "CPU {cpu} · GPU {gpu} (hotspot {hot})\nBoard {mb} · Chipset {pch}\nCPU_FAN {cpu_fan} · GPU {gpu_fan}",
+        "temps_tooltip": "CPU {cpu} · GPU {gpu} (hotspot {hot})",
         "temps_window": "Temperatures",
         "temps_fans": "Fans",
         "temps_last_reading": "Last reading {time}",
@@ -156,9 +206,8 @@ STRINGS = {
         "temps_cfg_numbers": "temperatures: interval_seconds and history_hours must be numbers",
         "temps_cfg_limits": "temperatures: invalid limits: {errors}",
         "temps_cfg_unknown": "unknown series",
+        "temps_cfg_sensors": "temperatures: invalid sensors: {errors}",
         "series_gpu": "GPU core",
-        "series_board": "Board",
-        "series_hdd": "Hard disk",
     },
     "es": {
         "plugin_temps": "Temperaturas",
@@ -176,7 +225,7 @@ STRINGS = {
         "temps_lhm_not_found": "No encontré LibreHardwareMonitor.exe (ponlo en lhm_path de config.json)",
         "temps_lhm_failed": "No se pudo abrir LHM (código {code})",
         "temps_status": "CPU {cpu} · GPU {gpu} · {state}",
-        "temps_tooltip": "CPU {cpu} · GPU {gpu} (hotspot {hot})\nPlaca {mb} · Chipset {pch}\nCPU_FAN {cpu_fan} · GPU {gpu_fan}",
+        "temps_tooltip": "CPU {cpu} · GPU {gpu} (hotspot {hot})",
         "temps_window": "Temperaturas",
         "temps_fans": "Ventiladores",
         "temps_last_reading": "Última lectura {time}",
@@ -187,9 +236,8 @@ STRINGS = {
         "temps_cfg_numbers": "temperaturas: interval_seconds e history_hours deben ser números",
         "temps_cfg_limits": "temperaturas: límites inválidos: {errors}",
         "temps_cfg_unknown": "serie desconocida",
+        "temps_cfg_sensors": "temperaturas: sensores inválidos: {errors}",
         "series_gpu": "GPU núcleo",
-        "series_board": "Placa",
-        "series_hdd": "Disco duro",
     },
 }
 
@@ -203,7 +251,7 @@ def parse_limits(raw) -> tuple[dict[str, dict], list[str]]:
         try:
             if value is None:
                 continue
-            if key not in INDEX:
+            if key not in {s.key for s in TEMPS} and not key.startswith("/"):
                 raise ValueError(t("temps_cfg_unknown"))
             if isinstance(value, dict):
                 limits[key] = {"max": float(value["max"]), "source": str(value.get("source") or ""),
@@ -213,6 +261,27 @@ def parse_limits(raw) -> tuple[dict[str, dict], list[str]]:
         except (TypeError, ValueError, KeyError) as e:
             errors.append(f"limits.{key}: {e}")
     return limits, errors
+
+
+def parse_sensors(raw) -> tuple[dict[str, dict], list[str]]:
+    """{SensorId: {"label": str, "max_rpm": float, "hidden": bool}} from the "sensors" setting."""
+    fans, errors = {}, []
+    if not isinstance(raw, dict):
+        return fans, ([] if raw is None else [f"sensors: {raw!r}"])
+    for key, value in raw.items():
+        try:
+            if value is None:
+                fans[key] = {"label": "", "max_rpm": FAN_MAX_RPM, "hidden": True}
+            elif isinstance(value, str):
+                fans[key] = {"label": value, "max_rpm": FAN_MAX_RPM, "hidden": False}
+            elif isinstance(value, dict):
+                fans[key] = {"label": str(value.get("label") or ""), "hidden": False,
+                             "max_rpm": float(value.get("max_rpm") or FAN_MAX_RPM)}
+            else:
+                raise ValueError(repr(value))
+        except (TypeError, ValueError) as e:
+            errors.append(f"sensors.{key}: {e}")
+    return fans, errors
 
 
 def limit_text(limit: dict) -> str:
@@ -266,19 +335,52 @@ def find_gpu(sensors: dict[str, Sensor]) -> str | None:
     return min(gpus, key=lambda g: (g not in with_fan, "intel" in g, g), default=None)
 
 
+def find_cpu(sensors: dict[str, Sensor]) -> str | None:
+    cpus = {s.hardware_id for s in sensors.values() if s.hardware_id.startswith(("/amdcpu/", "/intelcpu/"))}
+    return min(cpus, key=natural, default=None)
+
+
 def resolve(sensors: dict[str, Sensor], gpu: str | None = None) -> dict[str, Sensor]:
-    """{series key: Sensor} for the series this PC has. gpu: HardwareId, None = find_gpu."""
-    gpu = gpu or find_gpu(sensors)
+    """{series key: Sensor} for the fixed series this PC has. gpu: HardwareId, None = find_gpu."""
+    parts = {"cpu": find_cpu(sensors), "gpu": gpu or find_gpu(sensors)}
     out = {}
-    for s in ALL_SERIES:
-        if s.gpu_sensor:
-            kind, name = s.gpu_sensor
-            found = sorted((x for x in sensors.values() if x.hardware_id == gpu and x.type == kind
-                            and x.name.startswith(name)), key=lambda x: x.id)
+    for s in FIXED_SERIES:
+        part, kind, names = s.find
+        candidates = sorted((x for x in sensors.values() if x.hardware_id == parts[part] and x.type == kind),
+                            key=lambda x: natural(x.id))
+        for name in names:
+            found = next((x for x in candidates if x.name.startswith(name)), None)  # GPU Fan 1 of several
             if found:
-                out[s.key] = found[0]  # GPU Fan 1 of several
-        elif s.sensor in sensors:
-            out[s.key] = sensors[s.sensor]
+                out[s.key] = found
+                break
+    return out
+
+
+def detect(sensors: dict[str, Sensor], cfg: dict[str, dict]) -> dict[str, Sensor]:
+    """{SensorId: Sensor} to record besides the fixed series:
+
+    - the first temperature of each disk (NVMe, HDD, SSD)
+    - the board chip's temperatures that LHM names (Chipset, VRM...); not "Temperature #3",
+      often an empty input with a made-up value: those only with a label in "sensors"
+    - every fan of the board chip (the chart shows the ones that spin, or have a label)
+    - any Temperature or Fan sensor listed in "sensors"; none set to null there
+    """
+    out = {}
+    # A disk with a sensor in the settings already has its temperature
+    disks = {sensors[sid].hardware_id for sid in cfg if sid in sensors}
+    for sid in sorted(sensors, key=natural):
+        x = sensors[sid]
+        if x.type not in ("Temperature", "Fan"):
+            continue
+        if sid in cfg:
+            if not cfg[sid]["hidden"]:
+                out[sid] = x
+        elif x.hardware_id.startswith("/lpc/"):
+            if x.type == "Fan" or not GENERIC_NAME.match(x.name):
+                out[sid] = x
+        elif x.type == "Temperature" and x.hardware_id.startswith(DISKS) and x.hardware_id not in disks:
+            disks.add(x.hardware_id)
+            out[sid] = x
     return out
 
 
@@ -338,37 +440,38 @@ class FanFilter:
     """Smooths the fan readings of a row (see FAN_ZERO_HOLD_S). Not thread-safe."""
 
     def __init__(self):
-        self._recent = {i: deque(maxlen=FAN_MEDIAN) for i in FAN_INDEXES}
-        self._zero_since: dict[int, float | None] = {i: None for i in FAN_INDEXES}
+        self._recent: dict[str, deque] = {}
+        self._zero_since: dict[str, float | None] = {}
 
     def __call__(self, t_: float, row: tuple) -> tuple:
         out = list(row)
-        for i in FAN_INDEXES:
-            out[i] = self._one(i, t_, row[i])
+        for i, key in enumerate(COLUMNS[:len(row)]):
+            if is_fan(key):
+                out[i] = self._one(key, t_, row[i])
         return tuple(out)
 
-    def _one(self, i: int, t_: float, value: float | None) -> float | None:
-        recent = self._recent[i]
+    def _one(self, key: str, t_: float, value: float | None) -> float | None:
+        recent = self._recent.setdefault(key, deque(maxlen=FAN_MEDIAN))
         if value is None:  # no reading: start over
             recent.clear()
-            self._zero_since[i] = None
+            self._zero_since[key] = None
             return None
         if value == 0:
-            if self._zero_since[i] is None:
-                self._zero_since[i] = t_
-            if t_ - self._zero_since[i] >= FAN_ZERO_HOLD_S:
+            if self._zero_since.get(key) is None:
+                self._zero_since[key] = t_
+            if t_ - self._zero_since[key] >= FAN_ZERO_HOLD_S:
                 recent.clear()
                 return 0.0
             if not recent:  # just started: a stop or a glitch, can't tell yet
                 return None
             return statistics.median(recent)  # probably a glitch: keep the last speed
-        self._zero_since[i] = None
+        self._zero_since[key] = None
         recent.append(value)
         return statistics.median(recent)
 
 
 class Store:
-    """Readings in memory: (time, values in ALL_SERIES order). None = no reading."""
+    """Readings in memory: (time, values in COLUMNS order). None = no reading."""
 
     def __init__(self, maxlen: int):
         self._times: deque[float] = deque(maxlen=maxlen)
@@ -396,14 +499,15 @@ class Store:
 class DiskLog:
     """A copy of the readings on disk, so the history survives closing the app.
 
-    One CSV per day (temps-YYYY-MM-DD.csv): epoch seconds and one column per series.
+    One CSV per day (temps-YYYY-MM-DD.csv): epoch seconds and one column per series. When a
+    column appears (a fan found), a new file starts: temps-YYYY-MM-DD-2.csv.
     On start the last history_hours are reloaded; older files are deleted.
     """
 
     def __init__(self, folder: Path, keep_s: float):
         folder.mkdir(parents=True, exist_ok=True)
         self.folder, self.keep_s = folder, keep_s
-        self.header = ["time"] + [s.key for s in ALL_SERIES]
+        self.header: list[str] = []
         self._fh = None
         self._day: str | None = None
         self._lock = threading.Lock()
@@ -427,7 +531,8 @@ class DiskLog:
                 header = next(reader, None)
                 if not header or header[0] != "time":
                     continue
-                cols = [INDEX.get(key) for key in header[1:]]  # by name: tolerates added columns
+                # By name: tolerates added columns; keys of older versions are translated
+                cols = [column(LEGACY_KEYS.get(key, key)) for key in header[1:]]
                 for rec in reader:
                     if len(rec) != len(header):  # line cut short if the app was killed mid-write
                         continue
@@ -435,9 +540,9 @@ class DiskLog:
                         t_ = float(rec[0])
                         if t_ < since:
                             continue
-                        row = [None] * len(ALL_SERIES)
+                        row = [None] * len(COLUMNS)
                         for idx, val in zip(cols, rec[1:]):
-                            if idx is not None and val:
+                            if val:
                                 row[idx] = float(val)
                     except ValueError:
                         continue
@@ -482,9 +587,11 @@ class DiskLog:
     def write(self, t_: float, row: tuple):
         with self._lock:
             day = datetime.fromtimestamp(t_).strftime("%Y-%m-%d")
-            if day != self._day:
+            header = ["time"] + COLUMNS
+            if day != self._day or header != self.header:
+                self.header = header
                 self._open(day)
-            values = ("" if v is None else f"{v:.1f}" for v in row)
+            values = ("" if v is None else f"{v:.1f}" for v in row + (None,) * (len(COLUMNS) - len(row)))
             self._fh.write(f"{t_:.1f}," + ",".join(values) + "\n")
             self._fh.flush()
 
@@ -562,6 +669,7 @@ class TempsPlugin(Plugin):
         self._icon_key = None
         self.fans = FanFilter()
         self.hardware: dict[str, str] = {}  # series key -> part name in LHM, for the limits
+        self.sensors: dict[str, Sensor] = {}  # detected key -> its last Sensor, for the labels
 
     def parse_config(self, raw):
         cfg, errors = dict(raw), []
@@ -576,14 +684,17 @@ class TempsPlugin(Plugin):
         cfg["data_dir"] = str(cfg["data_dir"] or "")
         cfg["gpu"] = str(cfg["gpu"] or "")
         # Missing keys keep their default line; listed ones replace it
-        raw_limits = raw.get("limits")
-        merged = {**DEFAULTS["limits"], **(raw_limits if isinstance(raw_limits, dict) else {})}
+        raw_limits = raw.get("limits") if isinstance(raw.get("limits"), dict) else {}
+        merged = {**DEFAULTS["limits"], **{LEGACY_KEYS.get(k, k): v for k, v in raw_limits.items()}}
         for key, old in OLD_DEFAULT_LIMITS.items():
             if merged.get(key) == old:
                 merged[key] = DEFAULTS["limits"][key]
         cfg["limits"], limit_errors = parse_limits(merged)
         if limit_errors:
             errors.append(t("temps_cfg_limits", errors="; ".join(limit_errors)))
+        cfg["sensors"], sensor_errors = parse_sensors(raw.get("sensors"))
+        if sensor_errors:
+            errors.append(t("temps_cfg_sensors", errors="; ".join(sensor_errors)))
         return cfg, (ValueError(" · ".join(errors)) if errors else None)
 
     def initial_image(self):
@@ -678,7 +789,7 @@ class TempsPlugin(Plugin):
                 self.log.warning("LHM doesn't answer: %s", e)
             running = lhm_running()
             self.error = "temps_lhm_no_web" if running else "temps_lhm_closed"
-            row = self.fans(now, (None,) * len(ALL_SERIES))  # resets the filter
+            row = self.fans(now, (None,) * len(COLUMNS))  # resets the filter
             self._record(now, row)
             if not running and self.cfg["start_lhm"] and not self.lhm_launched and sys.platform == "win32":
                 self.lhm_launched = True
@@ -693,20 +804,66 @@ class TempsPlugin(Plugin):
             self.log.info("LHM answers again")
         self.error, self.last_ok = None, now
         found = resolve(data, self.cfg["gpu"] or None)
+        max_valid = {s.key: s.max_valid for s in FIXED_SERIES}
+        for sid, sensor in detect(data, self.cfg["sensors"]).items():
+            column(sid)
+            found[sid] = sensor
+            self.sensors[sid] = sensor
+            fan_max = self.cfg["sensors"].get(sid, {}).get("max_rpm", FAN_MAX_RPM)
+            max_valid[sid] = fan_max if sensor.type == "Fan" else TEMP_MAX
         self.hardware = {key: sensor.hardware for key, sensor in found.items()}
-        row = []
-        for s in ALL_SERIES:
-            v = found[s.key].value if s.key in found else None
-            row.append(v if v is not None and 0 <= v <= s.max_valid else None)
+        row = [None] * len(COLUMNS)
+        for key, sensor in found.items():
+            v = sensor.value
+            row[INDEX[key]] = v if v is not None and 0 <= v <= max_valid[key] else None
         row = self.fans(now, tuple(row))
         self._record(now, row)
         self._update_icon(row)
 
+    # Series of the chart: the fixed ones and the detected ones known so far (history or LHM)
+
+    def _label(self, key: str) -> str:
+        label = self.cfg["sensors"].get(key, {}).get("label")
+        if label:
+            return label
+        sensor = self.sensors.get(key)
+        if sensor is None:
+            return key
+        return sensor.hardware if key.startswith(DISKS) else sensor.name  # the disk's model
+
+    def _detected(self, fans: bool, colors: tuple, order) -> list[Series]:
+        cfg = self.cfg["sensors"]
+        keys = [key for key in COLUMNS if key.startswith("/") and is_fan(key) == fans
+                and not cfg.get(key, {}).get("hidden")]
+        out, others = [], iter(colors * 4)
+        for key in sorted(keys, key=order):
+            label = self._label(key)
+            low = label.lower()
+            if fans and "cpu" in low:
+                color = BLUE
+            elif "chipset" in low or "pch" in low:
+                color = MAGENTA
+            else:
+                color = next(others)
+            max_valid = cfg.get(key, {}).get("max_rpm", FAN_MAX_RPM) if fans else TEMP_MAX
+            out.append(Series(key, "", key, color, max_valid, label))
+        return out
+
+    def temp_series(self) -> list[Series]:
+        return list(TEMPS) + self._detected(False, TEMP_COLORS, lambda k: (group(k), natural(k)))
+
+    def fan_series(self) -> list[Series]:
+        fans = self._detected(True, FAN_COLORS, natural)
+        return sorted(fans, key=lambda s: "cpu" not in s.label.lower()) + [GPU_FAN]  # the CPU's first
+
+    def labeled(self, key: str) -> bool:
+        return bool(self.cfg["sensors"].get(key, {}).get("label"))
+
     def _update_icon(self, row: tuple | None):
-        if row is None or row[INDEX["cpu"]] is None:
+        if row is None or value(row, "cpu") is None:
             key = ("--", "gray")
         else:
-            cpu, hot = row[INDEX["cpu"]], row[INDEX["gpu_hot"]]
+            cpu, hot = value(row, "cpu"), value(row, "gpu_hot")
             state = ("green", "yellow", "red")[max(level("cpu", cpu), level("gpu_hot", hot))]
             key = (f"{cpu:.0f}", state)
         if key != self._icon_key:
@@ -723,17 +880,23 @@ class TempsPlugin(Plugin):
         row = self.store.last()
         if not row or self._icon_key is None:
             return t("temps_waiting")
-        return t("temps_status", cpu=fmt(row[INDEX["cpu"]], "°C"), gpu=fmt(row[INDEX["gpu"]], "°C"),
+        return t("temps_status", cpu=fmt(value(row, "cpu"), "°C"), gpu=fmt(value(row, "gpu"), "°C"),
                  state=t(f"temps_state_{self._icon_key[1]}"))
 
     def _tooltip(self, row: tuple | None) -> str:
         if row is None:
             return f"{self.name}: {self.error_text() or t('temps_state_gray')}"
-        v = {key: row[INDEX[key]] for key in ("cpu", "gpu", "gpu_hot", "mb", "pch", "cpu_fan", "gpu_fan")}
-        return t(
-            "temps_tooltip", cpu=fmt(v["cpu"], "°C"), gpu=fmt(v["gpu"], "°C"), hot=fmt(v["gpu_hot"], "°C"),
-            mb=fmt(v["mb"], "°C"), pch=fmt(v["pch"], "°C"), cpu_fan=fmt(v["cpu_fan"], "RPM"), gpu_fan=fmt(v["gpu_fan"], "RPM"),
-        )
+        v = {key: value(row, key) for key in ("cpu", "gpu", "gpu_hot")}
+        lines = [t("temps_tooltip", cpu=fmt(v["cpu"], "°C"), gpu=fmt(v["gpu"], "°C"), hot=fmt(v["gpu_hot"], "°C"))]
+        # Two of the board's temperatures, the CPU fan (its label says CPU) and the GPU's.
+        # Windows cuts the tooltip at 127 characters.
+        board = [s for s in self.temp_series() if s.key.startswith("/lpc/") and value(row, s.key) is not None][:2]
+        fans = [s for s in self.fan_series() if "cpu" in s.label.lower()][:1] + [GPU_FAN]
+        for series, unit in ((board, "°C"), (fans, "RPM")):
+            parts = [f"{s.label} {fmt(value(row, s.key), unit)}" for s in series if value(row, s.key) is not None]
+            if parts:
+                lines.append(" · ".join(parts))
+        return "\n".join(lines)
 
     # Tk thread
 

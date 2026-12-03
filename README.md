@@ -219,22 +219,54 @@ install folder and in Program Files; set `lhm_path` if it's somewhere else. The 
 
 ### How it works
 
-- **Icon**: the CPU Tctl. Its color is the worst of the CPU and the GPU hotspot: green normal ·
+- **Icon**: the CPU temperature. Its color is the worst of the CPU and the GPU hotspot: green normal ·
   yellow CPU ≥ 85 °C or hotspot ≥ 90 °C · red CPU ≥ 90 °C (AMD's maximum) or hotspot ≥ 100 °C ·
   gray no data.
-- **Tooltip**: CPU, GPU (and hotspot), board, chipset, CPU fan and GPU fan.
+- **Tooltip**: CPU, GPU (and hotspot), two of the board's temperatures, CPU fan and GPU fan.
 - **Left-click** opens the chart: one chart per temperature (each with its own scale, current value
   and min/max of the range) and the fans together below. Ranges from 10 min to 24 h; click the fan
   legend to hide a fan; hovering shows the values at that moment on every chart.
 - **Red dotted lines** are the manufacturers' maximums (`limits`). Each chart's scale always
   includes its line, to show the headroom left.
 
-The graphics card is found by its sensor names (GPU Core, GPU Hot Spot, GPU Fan), so any
-NVIDIA, AMD or Intel card works; with two (e.g. a Ryzen's integrated graphics and a Radeon) it
-takes the one with a fan, or the one in `gpu`. The other sensors are those of this PC (Ryzen 5
-5600X, ASUS X570 with a Nuvoton NCT6798D, Kingston NV2, WD Blue); for another PC change the
-`SensorId`s in `TEMPS` and `FANS` in `tray_tools/plugins/temps.py`. Fan readings above 4000 RPM are dropped (a tachometer behind a
-splitter reads garbage).
+### Sensors
+
+Nothing is tied to a particular PC; the sensors are found in what LHM reports:
+
+- **CPU** (AMD or Intel): its Tctl (`Core (Tctl/Tdie)`), or `CPU Package` on Intel.
+- **Graphics card** (NVIDIA, AMD or Intel): `GPU Core`, `GPU Hot Spot` and its first `GPU Fan`.
+  With two (e.g. a Ryzen's integrated graphics and a Radeon) it takes the one with a fan, or the
+  one in `gpu`.
+- **Disks**: the first temperature of each NVMe, HDD and SSD, labeled with its model.
+- **Board** (its Super I/O chip, `/lpc/...` in LHM): the temperatures LHM names (`Chipset`,
+  `VRM MOS`, `System #1`...) and every fan. Generic ones (`Temperature #3`) are often an input
+  with nothing connected that reads a made-up value, so they only show with a label in `sensors`.
+  Fans without a label only show in the chart if they spun in the range shown (an empty header
+  reads 0).
+
+LHM rarely knows which board header a fan or temperature is (`Fan #2`): `sensors` names them,
+by `SensorId` (open `http://localhost:8085/data.json`: each sensor has its `Text` and `SensorId`). Each value is a
+label, `{"label": "CHA_FAN3", "max_rpm": 4000}` or `null` to hide it; any other `Temperature` or
+`Fan` sensor can be added the same way. This PC's:
+
+```json
+"sensors": {
+  "/lpc/nct6798d/0/temperature/1": "Placa",
+  "/lpc/nct6798d/0/temperature/4": "Chipset",
+  "/nvme/1/temperature/0": "NVMe",
+  "/hdd/0/temperature/0": "Disco duro",
+  "/lpc/nct6798d/0/fan/1": "CPU_FAN",
+  "/lpc/nct6798d/0/fan/0": "CHA_FAN1",
+  "/lpc/nct6798d/0/fan/2": "CHA_FAN2",
+  "/lpc/nct6798d/0/fan/3": "CHA_FAN3",
+  "/lpc/nct6798d/0/fan/4": "Chipset"
+}
+```
+
+A label with "CPU" makes a fan blue and one with "Chipset" or "PCH" magenta, like the parts they
+cool; the CPU fan is the one in the tooltip. Fan readings above 6000 RPM (`max_rpm`) are
+dropped, and a 0 only counts once it lasts 15 s: a tachometer behind a splitter, or a weak one,
+reads garbage or drops to 0 for a moment.
 
 ### Settings
 
@@ -247,9 +279,10 @@ splitter reads garbage).
 | `lhm_path` | `""` | `LibreHardwareMonitor.exe`; empty = look in the winget install and Program Files |
 | `data_dir` | `""` | Where the history goes; empty = `%TEMP%\TrayTools\temps` |
 | `gpu` | `""` | LHM `HardwareId` of the graphics card (e.g. `/gpu-amd/1`); empty = the dedicated one |
+| `sensors` | `{}` | Labels of detected sensors, by `SensorId` (see [Sensors](#sensors)) |
 | `limits` | see below | Manufacturer's maximum per temperature |
 
-`limits` maps each temperature (`cpu`, `gpu`, `gpu_hot`, `mb`, `pch`, `nvme`, `hdd`) to
+`limits` maps each temperature (`cpu`, `gpu`, `gpu_hot` or a detected one's `SensorId`) to
 `{"max": 90, "source": "AMD"}` (shown as "AMD max 90 °C"), `{"max": 90, "label": "my text"}`,
 a plain number, or `null` for no line. Keys you leave out keep their default. With
 `"hardware": "RTX 3070"` the line only shows when the part's name in LHM contains that text: the

@@ -12,7 +12,7 @@ from datetime import datetime
 from PIL import ImageTk
 
 from ..i18n import t
-from .temps import FANS, INDEX, TEMPS, Series, fmt, limit_applies, limit_text, make_icon
+from .temps import GPU_FAN, Series, fmt, limit_applies, limit_text, make_icon, value
 
 # Dark theme
 SURFACE = "#191919"
@@ -145,7 +145,7 @@ class ChartWindow:
         self.times, self.rows = self.app.store.since(self.t0)
 
         # One chart per temperature, in a grid; the fans together below
-        temps = self._present(TEMPS)
+        temps = self._present(self.app.temp_series())
         fans_h = height * 0.34 if self.show_fans.get() else 0
         grid_bottom = height - fans_h
         cols = 2 if width >= px(760) else 1
@@ -168,26 +168,38 @@ class ChartWindow:
         elif app.last_ok:
             self.status.configure(text=t("temps_last_reading", time=f"{datetime.fromtimestamp(app.last_ok):%H:%M:%S}"), fg=TEXT_2)
 
-    def _latest(self, idx: int) -> float | None:
+    def _latest(self, key: str) -> float | None:
         for row in reversed(self.rows[-5:]):
-            if row[idx] is not None:
-                return row[idx]
+            if value(row, key) is not None:
+                return value(row, key)
         return None
 
     def _present(self, series) -> list[Series]:
-        """The series with recent readings (all of them if there is no data yet)."""
-        present = [s for s in series if any(row[INDEX[s.key]] is not None for row in self.rows[-30:])]
-        return present or list(series)
+        """The series with recent readings (the fixed ones if there is no data yet)."""
+        present = [s for s in series if any(value(row, s.key) is not None for row in self.rows[-30:])]
+        return present or [s for s in series if not s.key.startswith("/")]
+
+    def _present_fans(self) -> list[Series]:
+        """Board fans that spun in the range shown, or have a label (an empty header reads 0); the GPU's."""
+        out = []
+        for s in self.app.fan_series():
+            values = [value(row, s.key) for row in self.rows]
+            if s.key == GPU_FAN.key or self.app.labeled(s.key):
+                if any(v is not None for v in values):
+                    out.append(s)
+            elif any(v for v in values):
+                out.append(s)
+        return out
 
     def _values(self, series) -> list[float]:
-        return [row[INDEX[s.key]] for s in series for row in self.rows if row[INDEX[s.key]] is not None]
+        return [value(row, s.key) for s in series for row in self.rows if value(row, s.key) is not None]
 
     def _draw_temp_cell(self, s: Series, left, top, right, bottom, xlabels: bool):
         c, px = self.canvas, self.px
         ty = top + px(16)
         c.create_line(left + px(16), ty, left + px(30), ty, fill=s.color, width=px(3), capstyle="round")
         title = c.create_text(left + px(36), ty, text=s.label, anchor="w", fill=TEXT, font=("Segoe UI Semibold", 10))
-        c.create_text(c.bbox(title)[2] + px(10), ty, text=fmt(self._latest(INDEX[s.key]), "°C"), anchor="w",
+        c.create_text(c.bbox(title)[2] + px(10), ty, text=fmt(self._latest(s.key), "°C"), anchor="w",
                       fill=TEXT, font=("Segoe UI Semibold", 12))
         values = self._values([s])
         if values:
@@ -215,11 +227,11 @@ class ChartWindow:
         c.create_text(px(16), top + px(12), text=t("temps_fans"), anchor="nw", fill=TEXT, font=("Segoe UI Semibold", 10))
         # Legend: swatch, name and current value; click to hide/show
         x, y = px(120), top + px(22)
-        present = self._present(FANS)
+        present = self._present_fans()
         for s in present:
             off = s.key in self.hidden
             c.create_line(x, y, x + px(16), y, fill=TEXT_OFF if off else s.color, width=px(3), capstyle="round")
-            item = c.create_text(x + px(22), y, text=f"{s.label}  {fmt(self._latest(INDEX[s.key]), 'RPM')}",
+            item = c.create_text(x + px(22), y, text=f"{s.label}  {fmt(self._latest(s.key), 'RPM')}",
                                  anchor="w", fill=TEXT_OFF if off else TEXT_2, font=("Segoe UI", 10))
             x1 = c.bbox(item)[2]
             self.legend_hits.append((x - px(4), y - px(10), x1 + px(4), y + px(10), s.key))
@@ -260,7 +272,7 @@ class ChartWindow:
                               fill=TEXT_2, font=("Segoe UI", 9))
             t += tstep
         for s in plot["series"]:
-            for segment in self._segments(INDEX[s.key], x0, x1):
+            for segment in self._segments(s.key, x0, x1):
                 pts = [(xx, ypos(v)) for xx, v in segment]
                 if len(pts) == 1:
                     (xx, yy), r = pts[0], px(1.5)
@@ -269,7 +281,7 @@ class ChartWindow:
                     c.create_line(*[n for p in pts for n in p], fill=s.color, width=px(2),
                                   capstyle="round", joinstyle="round")
 
-    def _segments(self, idx: int, x0: float, x1: float):
+    def _segments(self, key: str, x0: float, x1: float):
         """Continuous runs of (x, value). With more readings than pixels, averages per column."""
         span, plot_w = self.t1 - self.t0, x1 - x0
         gap = 3 * self.app.cfg["interval_seconds"]
@@ -277,7 +289,7 @@ class ChartWindow:
         if len(self.times) <= plot_w * 1.5:
             prev_t = None
             for t, row in zip(self.times, self.rows):
-                v = row[idx]
+                v = value(row, key)
                 if v is None or (prev_t is not None and t - prev_t > gap):
                     if segment:
                         segments.append(segment)
@@ -291,8 +303,9 @@ class ChartWindow:
             for t, row in zip(self.times, self.rows):
                 b = min(cols, max(0, int((t - self.t0) / span * cols)))
                 seen[b] = True
-                if row[idx] is not None:
-                    sums[b] += row[idx]
+                v = value(row, key)
+                if v is not None:
+                    sums[b] += v
                     counts[b] += 1
             for b in range(cols + 1):
                 if counts[b]:
@@ -329,7 +342,7 @@ class ChartWindow:
             xx = p["x0"] + (tj - self.t0) / span * (p["x1"] - p["x0"])
             c.create_line(xx, p["y0"], xx, p["y1"], fill="#6a6a6a", tags="hover")
             for s in p["series"]:
-                v = row[INDEX[s.key]]
+                v = value(row, s.key)
                 if v is None:
                     continue
                 yy = p["y1"] - (v - p["lo"]) / (p["hi"] - p["lo"]) * (p["y1"] - p["y0"])
@@ -343,11 +356,11 @@ class ChartWindow:
         bx = mx + px(16) if mx + px(16) + box_w < c.winfo_width() else mx - px(16) - box_w
         by = min(max(my - box_h / 2, px(4)), c.winfo_height() - box_h - px(4))
         c.create_rectangle(bx, by, bx + box_w, by + box_h, fill=TOOLTIP_BG, outline="#3c3c3c", tags="hover")
-        for k, (color, label, value) in enumerate(lines):
+        for k, (color, label, shown) in enumerate(lines):
             ly = by + pad + line_h * k + line_h / 2
             if color is None:
                 c.create_text(bx + pad, ly, text=label, anchor="w", fill=TEXT, font=("Segoe UI Semibold", 9), tags="hover")
                 continue
             c.create_line(bx + pad, ly, bx + pad + px(10), ly, fill=color, width=px(3), tags="hover")
             c.create_text(bx + pad + px(16), ly, text=label, anchor="w", fill=TEXT_2, font=font, tags="hover")
-            c.create_text(bx + box_w - pad, ly, text=value, anchor="e", fill=TEXT, font=font, tags="hover")
+            c.create_text(bx + box_w - pad, ly, text=shown, anchor="e", fill=TEXT, font=font, tags="hover")
